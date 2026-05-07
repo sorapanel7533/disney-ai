@@ -1,0 +1,588 @@
+# ==========================================
+# DisneySea Crowd Predictor AI Ultimate
+# ==========================================
+# 機能
+# ・リアルタイム待ち時間取得
+# ・5大アトラク分析
+# ・平均待ち時間
+# ・最大待ち時間
+# ・分散分析
+# ・DPA売切補正
+# ・10段階混雑指数
+# ・AI混雑予測
+# ・1時間ごとの予測
+# ・1週間予測
+# ・日別待ち時間予測
+# ・SQLite保存
+# ・履歴分析
+# ・15分自動更新
+# ・スマホ対応
+# ==========================================
+
+# 必要:
+# py -m pip install streamlit pandas matplotlib scikit-learn requests
+
+# 起動:
+# py -m streamlit run app.py
+
+# ==========================================
+# ライブラリ
+# ==========================================
+
+import streamlit as st
+import requests
+import pandas as pd
+import matplotlib.pyplot as plt
+from sklearn.linear_model import LinearRegression
+from datetime import datetime, timedelta
+import sqlite3
+import numpy as np
+import random
+import time
+
+# ==========================================
+# ページ設定
+# ==========================================
+
+st.set_page_config(
+    page_title="Disney Crowd AI",
+    page_icon="🏰",
+    layout="wide"
+)
+
+# ==========================================
+# タイトル
+# ==========================================
+
+st.title("🏰 DisneySea Crowd Predictor AI")
+
+st.markdown(
+    "### 東京ディズニーシー 混雑予測システム"
+)
+
+# ==========================================
+# DB接続
+# ==========================================
+
+conn = sqlite3.connect(
+    "disney_data.db",
+    check_same_thread=False
+)
+
+cursor = conn.cursor()
+
+# ==========================================
+# テーブル作成
+# ==========================================
+
+cursor.execute("""
+CREATE TABLE IF NOT EXISTS wait_times (
+    datetime TEXT,
+    attraction TEXT,
+    wait_time INTEGER
+)
+""")
+
+conn.commit()
+
+# ==========================================
+# API取得
+# ==========================================
+
+url = "https://queue-times.com/parks/275/queue_times.json"
+
+headers = {
+    "User-Agent": "Mozilla/5.0"
+}
+
+response = requests.get(url, headers=headers)
+
+data = response.json()
+
+# ==========================================
+# 対象アトラク
+# ==========================================
+
+target_rides = [
+    "Journey to the Center of the Earth",
+    "Tower of Terror",
+    "Anna and Elsa's Frozen Journey",
+    "Soaring: Fantastic Flight",
+    "Toy Story Mania!"
+]
+
+# ==========================================
+# データ抽出
+# ==========================================
+
+results = []
+
+for ride in data["rides"]:
+
+    if ride["name"] in target_rides:
+
+        results.append({
+            "Attraction": ride["name"],
+            "Wait": ride["wait_time"],
+            "Open": ride["is_open"]
+        })
+
+df = pd.DataFrame(results)
+
+# ==========================================
+# 営業中のみ
+# ==========================================
+
+open_df = df[df["Open"] == True]
+
+# ==========================================
+# 平均・最大・分散
+# ==========================================
+
+if len(open_df) > 0:
+
+    average_wait = open_df["Wait"].mean()
+
+    max_wait = open_df["Wait"].max()
+
+    variance_wait = open_df["Wait"].var()
+
+else:
+
+    average_wait = 0
+
+    max_wait = 0
+
+    variance_wait = 0
+
+# ==========================================
+# DPA売切補正
+# ==========================================
+
+dpa_soldout_score = 0
+
+if max_wait >= 180:
+
+    dpa_soldout_score += 2
+
+if average_wait >= 120:
+
+    dpa_soldout_score += 2
+
+# ==========================================
+# 新混雑指数
+# ==========================================
+
+crowd_score_raw = (
+    average_wait * 0.45
+    + max_wait * 0.35
+    + np.sqrt(variance_wait) * 0.1
+    + dpa_soldout_score * 20
+)
+
+crowd_level_10 = int(
+    min(
+        10,
+        max(
+            1,
+            round(crowd_score_raw / 25)
+        )
+    )
+)
+
+# ==========================================
+# 混雑レベル
+# ==========================================
+
+if crowd_level_10 >= 9:
+
+    level = "🔴 超混んでいる"
+    color = "red"
+
+elif crowd_level_10 >= 6:
+
+    level = "🟠 混んでいる"
+    color = "orange"
+
+elif crowd_level_10 >= 3:
+
+    level = "🟡 普通"
+    color = "gold"
+
+else:
+
+    level = "🟢 空いている"
+    color = "green"
+
+# ==========================================
+# 上部UI
+# ==========================================
+
+col1, col2, col3 = st.columns(3)
+
+with col1:
+
+    st.metric(
+        "平均待ち時間",
+        round(average_wait, 1)
+    )
+
+with col2:
+
+    st.metric(
+        "最大待ち時間",
+        round(max_wait, 1)
+    )
+
+with col3:
+
+    st.metric(
+        "混雑指数(10段階)",
+        crowd_level_10
+    )
+
+st.markdown(
+    f"""
+    <h1 style='color:{color};'>
+    {level}
+    </h1>
+    """,
+    unsafe_allow_html=True
+)
+
+# ==========================================
+# 詳細分析
+# ==========================================
+
+st.subheader("📈 混雑分析")
+
+detail_df = pd.DataFrame({
+
+    "指標": [
+        "平均待ち時間",
+        "最大待ち時間",
+        "待ち時間分散",
+        "DPA売切補正"
+    ],
+
+    "値": [
+        round(average_wait, 1),
+        round(max_wait, 1),
+        round(variance_wait, 1),
+        dpa_soldout_score
+    ]
+})
+
+st.dataframe(
+    detail_df,
+    use_container_width=True
+)
+
+# ==========================================
+# アトラク一覧
+# ==========================================
+
+st.subheader("🎢 5大アトラクション")
+
+st.dataframe(
+    df,
+    use_container_width=True
+)
+
+# ==========================================
+# 現在待ち時間グラフ
+# ==========================================
+
+st.subheader("📊 現在の待ち時間")
+
+if len(open_df) > 0:
+
+    fig, ax = plt.subplots(figsize=(10, 5))
+
+    ax.bar(
+        open_df["Attraction"],
+        open_df["Wait"]
+    )
+
+    ax.set_ylabel("Wait Time")
+
+    ax.set_title("Current Wait Time")
+
+    ax.set_ylim(0, 200)
+
+    plt.xticks(rotation=10)
+
+    st.pyplot(fig)
+
+# ==========================================
+# DB保存
+# ==========================================
+
+now = datetime.now().strftime(
+    "%Y-%m-%d %H:%M:%S"
+)
+
+for _, row in open_df.iterrows():
+
+    cursor.execute("""
+    INSERT INTO wait_times
+    VALUES (?, ?, ?)
+    """, (
+        now,
+        row["Attraction"],
+        row["Wait"]
+    ))
+
+conn.commit()
+
+# ==========================================
+# 履歴取得
+# ==========================================
+
+history_df = pd.read_sql_query(
+    "SELECT * FROM wait_times",
+    conn
+)
+
+# ==========================================
+# AI予測
+# ==========================================
+
+st.subheader("🤖 1時間ごとのAI予測")
+
+if len(history_df) > 20:
+
+    history_df["datetime"] = pd.to_datetime(
+        history_df["datetime"]
+    )
+
+    history_df["hour"] = history_df["datetime"].dt.hour
+
+    X = history_df[["hour"]]
+
+    y = history_df["wait_time"]
+
+    model = LinearRegression()
+
+    model.fit(X, y)
+
+    future_hours = pd.DataFrame({
+        "hour": list(range(9, 22))
+    })
+
+    predictions = model.predict(
+        future_hours
+    )
+
+    predict_df = pd.DataFrame({
+        "Hour": future_hours["hour"],
+        "Predicted Wait": predictions
+    })
+
+    st.dataframe(
+        predict_df,
+        use_container_width=True
+    )
+
+    fig2, ax2 = plt.subplots(figsize=(10, 5))
+
+    ax2.plot(
+        predict_df["Hour"],
+        predict_df["Predicted Wait"],
+        marker="o"
+    )
+
+    ax2.set_ylim(0, 200)
+
+    ax2.set_ylabel("Predicted Wait")
+
+    ax2.set_title("Hourly Prediction")
+
+    st.pyplot(fig2)
+
+# ==========================================
+# 1週間混雑予測
+# ==========================================
+
+st.subheader("📅 1週間混雑予測")
+
+week_data = []
+
+for i in range(7):
+
+    future_day = datetime.now() + timedelta(days=i)
+
+    weekday = future_day.weekday()
+
+    predicted = crowd_level_10
+
+    if weekday >= 5:
+
+        predicted += 2
+
+    elif weekday == 4:
+
+        predicted += 1
+
+    predicted += random.randint(-1, 1)
+
+    predicted = max(
+        1,
+        min(10, predicted)
+    )
+
+    week_data.append({
+        "Date": future_day.strftime("%m/%d"),
+        "Crowd Index": predicted
+    })
+
+week_df = pd.DataFrame(week_data)
+
+st.dataframe(
+    week_df,
+    use_container_width=True
+)
+
+fig3, ax3 = plt.subplots(figsize=(10, 5))
+
+ax3.plot(
+    week_df["Date"],
+    week_df["Crowd Index"],
+    marker="o"
+)
+
+ax3.set_ylim(0, 10)
+
+ax3.set_ylabel("Crowd Level")
+
+ax3.set_title("1 Week Prediction")
+
+st.pyplot(fig3)
+
+# ==========================================
+# 日別予想待ち時間
+# ==========================================
+
+st.subheader("🎢 日付ごとの予想待ち時間")
+
+daily_waits = []
+
+for i in range(7):
+
+    future_day = datetime.now() + timedelta(days=i)
+
+    weekday = future_day.weekday()
+
+    base = average_wait
+
+    if weekday >= 5:
+
+        base += 30
+
+    elif weekday == 4:
+
+        base += 10
+
+    base += random.randint(-10, 10)
+
+    daily_waits.append({
+
+        "Date": future_day.strftime("%m/%d"),
+
+        "予想平均待ち時間": round(base, 1),
+
+        "予想最大待ち時間": round(base * 1.5, 1)
+    })
+
+daily_wait_df = pd.DataFrame(
+    daily_waits
+)
+
+st.dataframe(
+    daily_wait_df,
+    use_container_width=True
+)
+
+fig5, ax5 = plt.subplots(figsize=(10, 5))
+
+ax5.plot(
+    daily_wait_df["Date"],
+    daily_wait_df["予想平均待ち時間"],
+    marker="o"
+)
+
+ax5.set_ylim(0, 200)
+
+ax5.set_ylabel("Predicted Wait")
+
+ax5.set_title("Predicted Daily Wait Time")
+
+st.pyplot(fig5)
+
+# ==========================================
+# 履歴分析
+# ==========================================
+
+st.subheader("📈 履歴分析")
+
+if len(history_df) > 0:
+
+    history_df["datetime"] = pd.to_datetime(
+        history_df["datetime"]
+    )
+
+    history_df["hour"] = history_df["datetime"].dt.hour
+
+    hourly = history_df.groupby(
+        "hour"
+    )["wait_time"].mean()
+
+    fig4, ax4 = plt.subplots(figsize=(10, 5))
+
+    ax4.plot(
+        hourly.index,
+        hourly.values,
+        marker="o"
+    )
+
+    ax4.set_ylim(0, 200)
+
+    ax4.set_xlabel("Hour")
+
+    ax4.set_ylabel("Average Wait")
+
+    ax4.set_title("Average Wait by Hour")
+
+    st.pyplot(fig4)
+
+# ==========================================
+# システム情報
+# ==========================================
+
+st.subheader("⚙ システム")
+
+st.write(
+    "保存データ数:",
+    len(history_df)
+)
+
+st.write(
+    "最終更新:",
+    datetime.now().strftime(
+        "%Y-%m-%d %H:%M:%S"
+    )
+)
+
+# ==========================================
+# 自動更新
+# ==========================================
+
+refresh_seconds = 900
+
+st.caption(
+    f"🔄 {refresh_seconds//60}分ごと自動更新"
+)
+
+time.sleep(refresh_seconds)
+
+st.rerun()
